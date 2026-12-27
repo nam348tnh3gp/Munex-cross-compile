@@ -1,0 +1,73 @@
+name: Termux arm64 deb
+
+on:
+  workflow_dispatch:
+  push:
+    paths: [node.rs, .github/workflows/termux-deb.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Extract Cargo.toml from node.rs header
+        run: |
+          python3 - <<'PY'
+          import re, tomllib
+          out, on = [], False
+          for line in open('node.rs', encoding='utf-8'):
+              if not line.startswith('//!'):
+                  break
+              t = line.rstrip('\n')[4:]
+              on = on or t.startswith('[package]')
+              if on:
+                  if t and not re.match(r'^(\[|[\w-]+\s*=|#)', t):
+                      break
+                  out.append(t)
+          text = '\n'.join(out).strip() + '\n'
+          tomllib.loads(text)
+          open('Cargo.toml', 'w').write(text)
+          PY
+
+      - name: Install Rust target and cargo-ndk
+        run: |
+          rustup update stable
+          rustup default stable
+          rustup target add aarch64-linux-android
+          cargo install cargo-ndk --version 3.5.4 --locked
+
+      - name: Build
+        env:
+          RUSTFLAGS: -C link-arg=-Wl,-z,max-page-size=16384
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          cargo ndk -t arm64-v8a -p 24 build --release
+
+      - name: Package deb
+        run: |
+          VERSION="$(python3 -c "import tomllib;print(tomllib.load(open('Cargo.toml','rb'))['package']['version'])")-${GITHUB_RUN_NUMBER}"
+          ROOT=pkg
+          BIN="$ROOT/data/data/com.termux/files/usr/bin"
+          mkdir -p "$BIN" "$ROOT/DEBIAN" dist
+          install -m 755 target/aarch64-linux-android/release/munex_node_rs "$BIN/munex-node-rs"
+          cat > "$ROOT/DEBIAN/control" <<CTL
+          Package: munex-node-rs
+          Version: ${VERSION}
+          Architecture: aarch64
+          Maintainer: ${GITHUB_REPOSITORY_OWNER}
+          Description: Munex full node (Rust) for Termux
+          CTL
+          chmod 755 "$ROOT/DEBIAN"
+          dpkg-deb --root-owner-group -Zxz --build "$ROOT" "dist/munex-node-rs_${VERSION}_aarch64.deb"
+          dpkg-deb --info dist/*.deb
+          dpkg-deb --contents dist/*.deb
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: munex-node-rs-termux-aarch64
+          path: dist/*.deb
+          if-no-files-found: error
