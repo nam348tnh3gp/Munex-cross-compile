@@ -2,8 +2,13 @@ name: Termux arm64 deb
 
 on:
   workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch, tag hoặc commit của Munex-node (trống = mới nhất)"
+        required: false
+        default: ""
   push:
-    paths: [node.rs, .github/workflows/termux-deb.yml]
+    paths: [.github/workflows/cross.yml]
 
 permissions:
   contents: read
@@ -12,7 +17,14 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - name: Clone Munex-node
+        env:
+          REF: ${{ inputs.ref }}
+        run: |
+          git clone https://github.com/Munex-coin/Munex-node .
+          if [ -n "$REF" ]; then git checkout "$REF"; fi
+          echo "SHORT_SHA=$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
+          git log -1 --oneline
 
       - name: Extract Cargo.toml from node.rs header
         run: |
@@ -33,6 +45,12 @@ jobs:
           open('Cargo.toml', 'w').write(text)
           PY
 
+      # Termux không có JVM nên rustls-platform-verifier sẽ panic khi gọi HTTPS
+      - name: Use OpenSSL for reqwest
+        run: |
+          sed -i 's/^reqwest = .*/reqwest = { version = "0.13", default-features = false, features = ["json", "http2", "charset", "system-proxy", "native-tls-vendored"] }/' Cargo.toml
+          grep -q 'native-tls-vendored' Cargo.toml
+
       - name: Install Rust target and cargo-ndk
         run: |
           rustup update stable
@@ -45,11 +63,13 @@ jobs:
           RUSTFLAGS: -C link-arg=-Wl,-z,max-page-size=16384
         run: |
           export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          export ANDROID_NDK_ROOT="$ANDROID_NDK_HOME"
+          export PATH="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
           cargo ndk -t arm64-v8a -p 24 build --release
 
       - name: Package deb
         run: |
-          VERSION="$(python3 -c "import tomllib;print(tomllib.load(open('Cargo.toml','rb'))['package']['version'])")-${GITHUB_RUN_NUMBER}"
+          VERSION="$(python3 -c "import tomllib;print(tomllib.load(open('Cargo.toml','rb'))['package']['version'])")-${GITHUB_RUN_NUMBER}+g${SHORT_SHA}"
           ROOT=pkg
           BIN="$ROOT/data/data/com.termux/files/usr/bin"
           mkdir -p "$BIN" "$ROOT/DEBIAN" dist
@@ -58,6 +78,7 @@ jobs:
           Package: munex-node-rs
           Version: ${VERSION}
           Architecture: aarch64
+          Depends: ca-certificates
           Maintainer: ${GITHUB_REPOSITORY_OWNER}
           Description: Munex full node (Rust) for Termux
           CTL
